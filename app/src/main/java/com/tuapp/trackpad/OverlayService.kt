@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -32,7 +33,6 @@ class OverlayService : Service() {
     private var screenH = 2400
     private var cursorX = 540f
     private var cursorY = 1200f
-    private var sensitivity = 1.6f
     private var isDragging = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -57,7 +57,6 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // Cursor virtual (no bloquea toques)
         cursorView = TextView(this).apply {
             text = "↖"
             textSize = 26f
@@ -79,7 +78,6 @@ class OverlayService : Service() {
         }
         wm.addView(cursorView, cursorParams)
 
-        // Panel flotante del trackpad
         panelView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -90,7 +88,7 @@ class OverlayService : Service() {
         }
 
         val initialW = (screenW * 0.65f).toInt().coerceAtLeast(480)
-        val initialH = (screenH * 0.25f).toInt().coerceAtLeast(400)
+        val initialH = (screenH * 0.25f).toInt().coerceAtLeast(380)
 
         panelParams = WindowManager.LayoutParams(
             initialW,
@@ -105,7 +103,6 @@ class OverlayService : Service() {
             y = screenH - initialH - 120
         }
 
-        // Barra superior (mover panel + cerrar)
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -113,7 +110,7 @@ class OverlayService : Service() {
             setBackgroundColor(Color.parseColor("#22FFFFFF"))
         }
         val title = TextView(this).apply {
-            text = "⠿ Trackpad Pro"
+            text = "⠿ Quick Trackpad"
             setTextColor(Color.WHITE)
             textSize = 12f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -129,16 +126,12 @@ class OverlayService : Service() {
         header.addView(btnClose)
         setupMovePanel(header)
 
-        // Área táctil del trackpad
         val pad = View(this).apply {
             setBackgroundColor(Color.parseColor("#11FFFFFF"))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         setupPadGestures(pad)
 
-        // Fila inferior de botones (IZQ, 🔒 Arrastrar, DER, ◢ Redimensionar)
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -170,7 +163,7 @@ class OverlayService : Service() {
             setBackgroundColor(Color.parseColor("#2E313A"))
             layoutParams = LinearLayout.LayoutParams(0, 96, 1f).apply { marginEnd = 6 }
             setOnClickListener {
-                MouseAccessibilityService.instance?.click(cursorX, cursorY)
+                MouseAccessibilityService.instance?.longPress(cursorX, cursorY)
             }
         }
 
@@ -211,23 +204,27 @@ class OverlayService : Service() {
     }
 
     private fun setupPadGestures(pad: View) {
+        val prefs = getSharedPreferences("trackpad_prefs", Context.MODE_PRIVATE)
         var lastX = 0f
         var lastY = 0f
-        var downTime = 0L
+        var lastTapTime = 0L
         var moved = false
 
         pad.setOnTouchListener { _, event ->
+            val sens = prefs.getFloat("sensitivity", 1.7f)
+            val clickOnRelease = prefs.getBoolean("click_on_release", true)
+            val doubleTapRight = prefs.getBoolean("double_tap_right", true)
+
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     lastX = event.rawX
                     lastY = event.rawY
-                    downTime = System.currentTimeMillis()
                     moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - lastX) * sensitivity
-                    val dy = (event.rawY - lastY) * sensitivity
+                    val dx = (event.rawX - lastX) * sens
+                    val dy = (event.rawY - lastY) * sens
                     lastX = event.rawX
                     lastY = event.rawY
                     if (abs(dx) > 1f || abs(dy) > 1f) moved = true
@@ -244,9 +241,13 @@ class OverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val elapsed = System.currentTimeMillis() - downTime
-                    if (!moved && elapsed < 220) {
+                    val now = System.currentTimeMillis()
+                    if (!moved && doubleTapRight && (now - lastTapTime) < 280L) {
+                        MouseAccessibilityService.instance?.longPress(cursorX, cursorY)
+                        lastTapTime = 0L
+                    } else if (clickOnRelease && !isDragging) {
                         MouseAccessibilityService.instance?.click(cursorX, cursorY)
+                        lastTapTime = now
                     }
                     true
                 }
