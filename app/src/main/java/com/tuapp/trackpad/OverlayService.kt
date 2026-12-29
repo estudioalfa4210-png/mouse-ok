@@ -6,11 +6,15 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -24,23 +28,41 @@ import kotlin.math.abs
 class OverlayService : Service() {
 
     private lateinit var wm: WindowManager
+    private lateinit var prefs: SharedPreferences
     private lateinit var cursorView: TextView
     private lateinit var cursorParams: WindowManager.LayoutParams
     private lateinit var panelView: LinearLayout
     private lateinit var panelParams: WindowManager.LayoutParams
+    private lateinit var bodyContainer: LinearLayout
+    private lateinit var btnRow: LinearLayout
 
     private var screenW = 1080
     private var screenH = 2400
     private var cursorX = 540f
     private var cursorY = 1200f
     private var isDragging = false
+    private var isMinimized = false
+    private var savedW = 680
+    private var savedH = 440
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun vibrate(ms: Long = 18L) {
+        if (!prefs.getBoolean("haptic_enabled", true)) return
+        val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+        } else {
+            @Suppress("DEPRECATION")
+            v.vibrate(ms)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         startInForeground()
 
+        prefs = getSharedPreferences("trackpad_prefs", Context.MODE_PRIVATE)
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
@@ -57,11 +79,12 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        // Cursor flotante
         cursorView = TextView(this).apply {
             text = "↖"
             textSize = 26f
             setTextColor(Color.WHITE)
-            setShadowLayer(4f, 1f, 1f, Color.BLACK)
+            setShadowLayer(6f, 1f, 1f, Color.BLACK)
         }
         cursorParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -78,101 +101,133 @@ class OverlayService : Service() {
         }
         wm.addView(cursorView, cursorParams)
 
+        // Panel principal
+        val alphaPct = prefs.getInt("opacity", 92).coerceIn(40, 100)
+        val alphaByte = (alphaPct * 255) / 100
         panelView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E6141418"))
-                cornerRadius = 28f
-                setStroke(2, Color.parseColor("#44FFFFFF"))
+                setColor(Color.argb(alphaByte, 18, 20, 26))
+                cornerRadius = 32f
+                setStroke(2, Color.parseColor("#55FFFFFF"))
             }
         }
 
-        val initialW = (screenW * 0.65f).toInt().coerceAtLeast(480)
-        val initialH = (screenH * 0.25f).toInt().coerceAtLeast(380)
+        savedW = (screenW * 0.68f).toInt().coerceAtLeast(480)
+        savedH = (screenH * 0.27f).toInt().coerceAtLeast(380)
 
         panelParams = WindowManager.LayoutParams(
-            initialW,
-            initialH,
+            savedW,
+            savedH,
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (screenW - initialW) / 2
-            y = screenH - initialH - 120
+            x = (screenW - savedW) / 2
+            y = screenH - savedH - 110
         }
 
+        // Barra superior (mover + minimizar + cerrar)
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(20, 12, 16, 12)
-            setBackgroundColor(Color.parseColor("#22FFFFFF"))
+            setPadding(22, 12, 14, 12)
+            setBackgroundColor(Color.parseColor("#1FFFFFFF"))
         }
         val title = TextView(this).apply {
-            text = "⠿ Quick Trackpad"
+            text = "⠿ Trackpad Pro"
             setTextColor(Color.WHITE)
             textSize = 12f
+            setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnMin = TextView(this).apply {
+            text = "—"
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            setPadding(18, 0, 18, 0)
         }
         val btnClose = TextView(this).apply {
             text = "✕"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#F87171"))
             textSize = 15f
-            setPadding(16, 0, 8, 0)
-            setOnClickListener { stopSelf() }
+            setPadding(14, 0, 8, 0)
+            setOnClickListener {
+                vibrate(25L)
+                stopSelf()
+            }
         }
         header.addView(title)
+        header.addView(btnMin)
         header.addView(btnClose)
         setupMovePanel(header)
 
+        // Cuerpo (trackpad + botones)
+        bodyContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+
         val pad = View(this).apply {
-            setBackgroundColor(Color.parseColor("#11FFFFFF"))
+            setBackgroundColor(Color.parseColor("#0DFFFFFF"))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         setupPadGestures(pad)
 
-        val btnRow = LinearLayout(this).apply {
+        btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(10, 8, 10, 8)
+            setPadding(10, 8, 10, 10)
+            visibility = if (prefs.getBoolean("show_buttons", true)) View.VISIBLE else View.GONE
         }
 
-        val btnLeft = Button(this).apply {
-            text = "IZQ"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#2E313A"))
+        fun styleBtn(label: String, bgHex: String): Button {
+            return Button(this).apply {
+                text = label
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(bgHex))
+                    cornerRadius = 18f
+                }
+            }
+        }
+
+        val btnLeft = styleBtn("IZQ", "#2A2F3D").apply {
             layoutParams = LinearLayout.LayoutParams(0, 96, 1f).apply { marginEnd = 6 }
             setOnClickListener {
+                vibrate(14L)
                 if (isDragging) toggleDrag(this)
                 else MouseAccessibilityService.instance?.click(cursorX, cursorY)
             }
         }
 
-        val btnLock = Button(this).apply {
-            text = "🔒"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#3F3F46"))
-            layoutParams = LinearLayout.LayoutParams(120, 96).apply { marginEnd = 6 }
-            setOnClickListener { toggleDrag(this) }
+        val btnLock = styleBtn("🔒", "#3B3F4D").apply {
+            layoutParams = LinearLayout.LayoutParams(124, 96).apply { marginEnd = 6 }
+            setOnClickListener {
+                vibrate(28L)
+                toggleDrag(this)
+            }
         }
 
-        val btnRight = Button(this).apply {
-            text = "DER"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#2E313A"))
+        val btnRight = styleBtn("DER", "#2A2F3D").apply {
             layoutParams = LinearLayout.LayoutParams(0, 96, 1f).apply { marginEnd = 6 }
             setOnClickListener {
+                vibrate(22L)
                 MouseAccessibilityService.instance?.longPress(cursorX, cursorY)
             }
         }
 
         val resizeGrip = TextView(this).apply {
             text = "◢"
-            setTextColor(Color.parseColor("#AAFFFFFF"))
+            setTextColor(Color.parseColor("#B0FFFFFF"))
             textSize = 18f
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(72, 96)
+            layoutParams = LinearLayout.LayoutParams(68, 96)
         }
         setupResizePanel(resizeGrip)
 
@@ -181,9 +236,32 @@ class OverlayService : Service() {
         btnRow.addView(btnRight)
         btnRow.addView(resizeGrip)
 
+        bodyContainer.addView(pad)
+        bodyContainer.addView(btnRow)
+
         panelView.addView(header)
-        panelView.addView(pad)
-        panelView.addView(btnRow)
+        panelView.addView(bodyContainer)
+
+        btnMin.setOnClickListener {
+            vibrate(15L)
+            isMinimized = !isMinimized
+            if (isMinimized) {
+                savedW = panelParams.width
+                savedH = panelParams.height
+                bodyContainer.visibility = View.GONE
+                cursorView.visibility = View.GONE
+                panelParams.width = 280
+                panelParams.height = WindowManager.LayoutParams.WRAP_CONTENT
+                btnMin.text = "+"
+            } else {
+                bodyContainer.visibility = View.VISIBLE
+                cursorView.visibility = View.VISIBLE
+                panelParams.width = savedW
+                panelParams.height = savedH
+                btnMin.text = "—"
+            }
+            wm.updateViewLayout(panelView, panelParams)
+        }
 
         wm.addView(panelView, panelParams)
     }
@@ -192,19 +270,24 @@ class OverlayService : Service() {
         val svc = MouseAccessibilityService.instance ?: return
         if (!isDragging) {
             isDragging = true
-            btn.setBackgroundColor(Color.parseColor("#D97706"))
+            btn.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#D97706"))
+                cornerRadius = 18f
+            }
             cursorView.setTextColor(Color.parseColor("#F59E0B"))
             svc.startDrag(cursorX, cursorY)
         } else {
             isDragging = false
-            btn.setBackgroundColor(Color.parseColor("#3F3F46"))
+            btn.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#3B3F4D"))
+                cornerRadius = 18f
+            }
             cursorView.setTextColor(Color.WHITE)
             svc.endDrag(cursorX, cursorY)
         }
     }
 
     private fun setupPadGestures(pad: View) {
-        val prefs = getSharedPreferences("trackpad_prefs", Context.MODE_PRIVATE)
         var lastX = 0f
         var lastY = 0f
         var lastTapTime = 0L
@@ -243,9 +326,11 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_UP -> {
                     val now = System.currentTimeMillis()
                     if (!moved && doubleTapRight && (now - lastTapTime) < 280L) {
+                        vibrate(24L)
                         MouseAccessibilityService.instance?.longPress(cursorX, cursorY)
                         lastTapTime = 0L
                     } else if (clickOnRelease && !isDragging) {
+                        vibrate(12L)
                         MouseAccessibilityService.instance?.click(cursorX, cursorY)
                         lastTapTime = now
                     }
@@ -257,22 +342,16 @@ class OverlayService : Service() {
     }
 
     private fun setupMovePanel(handle: View) {
-        var sx = 0f
-        var sy = 0f
-        var ox = 0
-        var oy = 0
+        var sx = 0f; var sy = 0f; var ox = 0; var oy = 0
         handle.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    sx = e.rawX; sy = e.rawY
-                    ox = panelParams.x; oy = panelParams.y
-                    true
+                    sx = e.rawX; sy = e.rawY; ox = panelParams.x; oy = panelParams.y; true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     panelParams.x = (ox + (e.rawX - sx)).toInt().coerceIn(0, screenW - panelParams.width)
                     panelParams.y = (oy + (e.rawY - sy)).toInt().coerceIn(0, screenH - panelParams.height)
-                    wm.updateViewLayout(panelView, panelParams)
-                    true
+                    wm.updateViewLayout(panelView, panelParams); true
                 }
                 else -> false
             }
@@ -280,22 +359,16 @@ class OverlayService : Service() {
     }
 
     private fun setupResizePanel(grip: View) {
-        var sx = 0f
-        var sy = 0f
-        var ow = 0
-        var oh = 0
+        var sx = 0f; var sy = 0f; var ow = 0; var oh = 0
         grip.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    sx = e.rawX; sy = e.rawY
-                    ow = panelParams.width; oh = panelParams.height
-                    true
+                    sx = e.rawX; sy = e.rawY; ow = panelParams.width; oh = panelParams.height; true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     panelParams.width = (ow + (e.rawX - sx)).toInt().coerceIn(360, screenW)
                     panelParams.height = (oh + (e.rawY - sy)).toInt().coerceIn(280, (screenH * 0.7f).toInt())
-                    wm.updateViewLayout(panelView, panelParams)
-                    true
+                    wm.updateViewLayout(panelView, panelParams); true
                 }
                 else -> false
             }
